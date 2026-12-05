@@ -1,0 +1,14 @@
+name = "ac-predictor-cron"
+main = "index.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+DISPATCH_MODE = "probe"
+
+[triggers]
+crons = ["27,57 * * * *", "0 0 * * *", "5 0 * * SAT"]
+
+[observability]
+enabled = true

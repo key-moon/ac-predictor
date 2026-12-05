@@ -1,12 +1,31 @@
 name: refresh caches
 
 on:
-  workflow_dispatch: # for debugging
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: Check external dispatch without accessing or writing contest data
+        type: boolean
+        default: false
+      scheduled_at:
+        description: UTC timestamp of the external cron event
+        type: string
+        required: false
   schedule:
     - cron: '5 0 * * Sat'
 
+run-name: ${{ github.workflow }} ${{ inputs.scheduled_at || github.event_name }}
+
 jobs:
+  dispatch-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.probe
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo 'External dispatch reached GitHub Actions; crawler not run.'
+
   update-aperfs:
+    if: (github.event_name == 'schedule' && vars.CLOUDFLARE_CRON_ACTIVE != 'true') || (github.event_name == 'workflow_dispatch' && !inputs.probe)
     uses: ./.github/workflows/run-crawler.yaml
     with:
       data-repository: key-moon/ac-predictor-data

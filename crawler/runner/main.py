@@ -18,6 +18,7 @@ LEVEL = ["--quiet", "--normal", "--verbose"]
 
 repository_path = os.environ["REPOSITORY_PATH"]
 repository = FileRepository(repository_path)
+fresh_ci_checkout = os.environ.get("AC_PREDICTOR_FRESH_CHECKOUT") == "1"
 
 def get_dirty_files():
   print('[+] acquiring dirty files...')
@@ -32,16 +33,18 @@ def reset_and_clean():
 
 def pull():
   print("[+] syncing...")
-  run(["git", "-C", repository_path, "pull"], check=True)
+  run(["git", "-C", repository_path, "pull", "--ff-only"], check=True)
 
-def commit_and_push(with_rebase=True, overwrite=False):
+def commit_and_push(overwrite=False):
   if len(get_dirty_files()):
     print("[+] commiting changes and syncing...")
     run(["git", "-C", repository_path, "add", "."], check=True)
     run(["git", "-C", repository_path, "commit", "-m", f"[auto] refresh caches"], check=True)
-    if with_rebase:
-      run(["git", "-C", repository_path, "pull", "--rebase"] + (["--strategy", "ours"] if overwrite else []), check=True)
-    run(["git", "-C", repository_path, "push"] + (["-f"] if with_rebase else []), check=True)
+    if not fresh_ci_checkout:
+      run(["git", "-C", repository_path, "pull", "--rebase"] + (["-X", "theirs"] if overwrite else []), check=True)
+    # Checkout is serialized in Actions. If a writer outside Actions advances
+    # the remote, reject the push and rerun from a fresh snapshot.
+    run(["git", "-C", repository_path, "push"], check=True)
   else:
     print("[+] no file changed")
 
@@ -122,7 +125,8 @@ def init_repository():
     print("[+] assuming that previous job is not over")
     exit(0)
 
-  pull()
+  if not fresh_ci_checkout:
+    pull()
 
 def do_crawl_results(refresh=False):
   init_repository()
