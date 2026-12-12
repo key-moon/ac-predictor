@@ -25,6 +25,7 @@ class AtCoderSession(Session):
 
     joined_url = urljoin(self.base_url, url)
     logger.debug(f"requests to {joined_url}")
+    kwargs.setdefault("timeout", (10, 45))
     res = super().request(method, joined_url, *args, **kwargs)
     self._update_session_info(res.text)
 
@@ -60,7 +61,8 @@ class AtCoderSession(Session):
   def _ensure_session_info(self):
     if self.csrf_token is None:
       result = self.get("/")
-      assert self.csrf_token is not None, f"csrf token not found, content: {result.content}" 
+      if self.csrf_token is None:
+        raise RuntimeError(f"Session check failed (HTTP {result.status_code})")
 
   def _update_session_info(self, body: str):
     def get_js_variable(name: str):

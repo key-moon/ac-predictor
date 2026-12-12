@@ -52,34 +52,33 @@ test("dispatches prepare once when a contest needs work", async () => {
       assert.equal(url, "https://data.ac-predictor.com/contest-details.json");
       return new Response(JSON.stringify([future, abc488]), { status: 200 });
     }
-    return githubResponse({ plan: "prepare-contests", full_refresh: false, probe: false })(url, options);
+    return githubResponse({ plan: "prepare-contests", ratings_only: false, probe: false })(url, options);
   });
   assert.equal(calls, 2);
   assert.deepEqual(result.selected, ["abc488"]);
 });
 
-test("dispatches incremental and full result plans", async () => {
+test("dispatches incremental and ratings-only plans", async () => {
   const weekday = Date.parse("2026-12-11T00:00:00Z");
   const daily = await dispatch({ cron: "0 0 * * *", scheduledTime: weekday }, env,
-    githubResponse({ plan: "sync-results", full_refresh: false, probe: false }, weekday));
+    githubResponse({ plan: "sync-results", ratings_only: false, probe: false }, weekday));
   const weekly = await dispatch({ cron: "10 0 * * SAT", scheduledTime }, env,
-    githubResponse({ plan: "sync-results", full_refresh: true, probe: false }));
+    githubResponse({ plan: "sync-results", ratings_only: true, probe: false }));
   assert.equal(daily.status, 204);
   assert.equal(weekly.status, 204);
 });
 
-test("Saturday daily sync is skipped before weekly refresh", async () => {
-  const saturday = Date.parse("2026-12-12T00:00:00Z");
-  const result = await dispatch({ cron: "0 0 * * *", scheduledTime: saturday }, env, async () => {
-    throw new Error("must not fetch");
-  });
-  assert.equal(result.status, "skipped");
+test("Saturday still refreshes metadata and missing results before ratings-only", async () => {
+  const saturday = Date.parse("2026-12-19T00:00:00Z");
+  const result = await dispatch({ cron: "0 0 * * *", scheduledTime: saturday }, env,
+    githubResponse({ plan: "sync-results", ratings_only: false, probe: false }, saturday));
+  assert.equal(result.status, 204);
 });
 
 test("probe reaches unified workflow without reading contest metadata", async () => {
   const probeEnv = { ...env, DISPATCH_MODE: "probe" };
   const result = await dispatch({ cron: "*/5 * * * *", scheduledTime }, probeEnv,
-    githubResponse({ plan: "prepare-contests", full_refresh: false, probe: true }));
+    githubResponse({ plan: "prepare-contests", ratings_only: false, probe: true }));
   assert.equal(result.status, 204);
 });
 
@@ -102,4 +101,37 @@ test("links dispatch response to the scheduled event without logging other field
   assert.equal(r.workflow_run_id, 12345);
   assert.equal(r.scheduledAt, new Date(scheduledTime).toISOString());
   assert.ok(!JSON.stringify(r).includes("private"));
+});
+
+test("pre-start catch-up dispatches only for a missing publication", async () => {
+  for (const offset of [55, 50, 45, 40, 35]) for (const status of [200, 404]) {
+    const time = scheduledTime - offset * 60000;
+    let posts = 0;
+    const result = await dispatch({ cron: "*/5 * * * *", scheduledTime: time }, env, async (url, options) => {
+      if (options.method === "HEAD") {
+        assert.equal(url, "https://data.ac-predictor.com/aperfs/abc488.json");
+        return new Response(null, { status });
+      }
+      if (options.method === "POST") {
+        ++posts;
+        return Response.json({ workflow_run_id: 42 });
+      }
+      return Response.json([abc488, future]);
+    });
+    assert.equal(posts, status === 404 ? 1 : 0);
+    assert.equal(result.status, status === 404 ? 200 : "skipped");
+  }
+});
+
+test("Worker never follows a redirect from metadata, public APerf or GitHub", async () => {
+  for (const method of ["GET", "HEAD", "POST"]) {
+    const time = scheduledTime + 300000;
+    await assert.rejects(dispatch({ cron: "*/5 * * * *", scheduledTime: time }, env,
+      async (url, options) => {
+        assert.equal(options.redirect, "manual");
+        if ((options.method || "GET") === method) return Response.redirect("https://example.org/", 302);
+        if (options.method === "HEAD") return new Response(null, { status: 404 });
+        return Response.json([abc488, future]);
+      }), /failed: 302/);
+  }
 });

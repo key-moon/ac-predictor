@@ -1,168 +1,140 @@
-from datetime import timedelta
-import os
-import time
-from typing import Iterable
-
-from tqdm import tqdm
-from subprocess import check_output, run
-
-from ac_predictor_crawler.config import get_repository
-from ac_predictor_crawler.repository.filerepository import FileRepository
-from ac_predictor_crawler.domain.contestinfo import ContestInfo
 import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import os
+from pathlib import Path
+from subprocess import CalledProcessError, check_output, run
+import time
 
-RETRY_COUNT = 3
-GRACE_PERIOD = 60 * 60 # 1 hour
+from ac_predictor_crawler.repository.filerepository import FileRepository
 
-LEVEL = ["--quiet", "--normal", "--verbose"]
+repository_path = Path(os.environ["REPOSITORY_PATH"]).resolve()
+repository = FileRepository(str(repository_path))
+state_path = repository_path / "crawler-state.json"
 
-repository_path = os.environ["REPOSITORY_PATH"]
-repository = FileRepository(repository_path)
 
-def get_dirty_files():
-  print('[+] acquiring dirty files...')
-  out = check_output(["git", "-C", repository_path, "status", "--porcelain=v1", "-uall"])
-  dirty_files = [l.strip().split(maxsplit=1)[-1].decode() for l in out.strip().splitlines()]
-  return dirty_files
+def git(*args):
+    return check_output(["git", "-C", str(repository_path), *args], text=True).strip()
 
-def reset_and_clean():
-  print("[+] cleaning...")
-  run(["git", "-C", repository_path, "reset", "--hard"], check=True)
-  run(["git", "-C", repository_path, "clean", "-fd"], check=True)
-
-def pull():
-  print("[+] syncing...")
-  run(["git", "-C", repository_path, "pull"], check=True)
-
-def commit_and_push(with_rebase=True, overwrite=False):
-  if len(get_dirty_files()):
-    print("[+] commiting changes and syncing...")
-    run(["git", "-C", repository_path, "add", "."], check=True)
-    run(["git", "-C", repository_path, "commit", "-m", f"[auto] refresh caches"], check=True)
-    if with_rebase:
-      run(["git", "-C", repository_path, "pull", "--rebase"] + (["--strategy", "ours"] if overwrite else []), check=True)
-    run(["git", "-C", repository_path, "push"] + (["-f"] if with_rebase else []), check=True)
-  else:
-    print("[+] no file changed")
-
-def update_contests():
-  print("[+] updating contests...")
-  for retry in range(RETRY_COUNT):
-    try:
-      run(["ac-predictor-crawler", LEVEL[retry], "contests"], check=True)
-    except KeyboardInterrupt:
-      raise KeyboardInterrupt()
-    except:
-      print("[*] update failed")
-      continue
-    break
-  else:
-    raise Exception("request failed")
-
-def update_results(contests: Iterable[ContestInfo]):
-  print("[+] refreshing results caches...")
-  for contest in tqdm(contests):
-    assert contest.is_rated() and contest.is_over()
-    contest_screen_name = contest.contest_screen_name
-    for retry in range(RETRY_COUNT):
-      try:
-        run(["ac-predictor-crawler", LEVEL[retry], "results", contest_screen_name], check=True)
-      except KeyboardInterrupt:
-        raise KeyboardInterrupt()
-      except:
-        print("[*] result crawling failed", contest_screen_name)
-        continue
-      break
-    else:
-      raise Exception("request failed")
-
-def update_ratings():
-  print("[+] calculating ratings...")
-  for contest_type in ["algorithm", "heuristic"]:
-    for retry in range(RETRY_COUNT):
-      try:
-        run(["ac-predictor-crawler", LEVEL[retry], "ratings", "--use-results-cache", contest_type], check=True)
-      except KeyboardInterrupt:
-        raise KeyboardInterrupt()
-      except:
-        print("[*] rating calculation failed", contest_type)
-        continue
-      break
-    else:
-      raise Exception("request failed")
-
-def update_aperfs(contests: Iterable[ContestInfo]):
-  print("[+] calculating aperfs...")
-  for contest in tqdm(contests):
-    if not contest.is_rated(): continue
-    for retry in range(RETRY_COUNT):
-      try:
-        run(["ac-predictor-crawler", LEVEL[retry], "aperfs", "--use-results-cache", contest.contest_screen_name], check=True)
-      except KeyboardInterrupt:
-        raise KeyboardInterrupt()
-      except:
-        print("[*] aperf calculation failed", contest.contest_screen_name)
-        continue
-      break
-    else:
-      raise Exception("request failed")
 
 def init_repository():
-  dirty_files = get_dirty_files()
-  if dirty_files:
-    print("[+] repository is dirty")
-    for file in dirty_files:
-      real_path = os.path.join(repository_path, file)
-      last_updated = os.path.getmtime(real_path)
-      elapsed = time.time() - os.path.getmtime(real_path)
-      print(f"[*] {file} (last updated: {time.ctime(last_updated)}, {elapsed/60:.3f} mins ago)")
-      if GRACE_PERIOD <= elapsed:
-        print("[!] grace period over")
-        exit(1)
-    print("[+] assuming that previous job is not over")
-    exit(0)
+    if git("rev-parse", "--is-shallow-repository") != "true":
+        raise RuntimeError("A dedicated depth-one data checkout is required")
+    if git("status", "--porcelain", "-uall"):
+        raise RuntimeError("Refusing dirty checkout")
 
-  pull()
 
-def do_crawl_results(refresh=False):
-  init_repository()
+def commit_and_push():
+    if git("status", "--porcelain", "-uall"):
+        git("add", "--", ".")
+        run_id = os.environ.get("GITHUB_RUN_ID", "local")
+        git("commit", "-m", f"[auto] crawler run {run_id}")
+        # Never rebase, fetch more history, force push, reset or clean.
+        git("push", "origin", "HEAD:refs/heads/master")
+    print("data_sha=" + git("rev-parse", "HEAD"), flush=True)
 
-  try:
-    update_contests()
-    contests = filter(lambda c: c.is_rated() and c.is_over(), repository.get_contests())
-    if not refresh:
-      contests = filter(lambda c: not repository.has_results(c.contest_screen_name), contests)
-    update_results(list(contests))
-    update_ratings()
-    commit_and_push(overwrite=refresh) # refresh takes too long, so we definetly don't want to lose the data
-  finally:
-    reset_and_clean()
 
-def do_refresh_results():
-  do_crawl_results(refresh=True)
+def retry(*args, verify=None):
+    for attempt, level in enumerate(("--quiet", "--normal", "--normal")):
+        try:
+            run(["ac-predictor-crawler", level, *args], check=True)
+            if verify:
+                verify()
+            return
+        except (CalledProcessError, ValueError, FileNotFoundError):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
 
-def do_update_aperfs():
-  init_repository()
 
-  try:
-    update_contests()
-    update_required = filter(lambda c: (c.has_start_within(timedelta(hours=5)) or c.is_running()) and c.is_rated(), repository.get_contests())
-    update_aperfs(list(update_required))
-    commit_and_push()
-  finally:
-    reset_and_clean()
+def validate_aperfs(name):
+    values = repository.get_aperfs(name)
+    if not (isinstance(values, dict) and values and all(
+            user and type(v) in (int, float) and math.isfinite(v)
+            for user, v in values.items())):
+        raise ValueError("Invalid or empty APerf")
+    print(f"aperfs/{name}.json entries={len(values)}")
+
+
+def scheduled_time(value, now):
+    if not value:
+        return None
+    tick = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if tick.tzinfo is None or tick > now + timedelta(minutes=1):
+        raise ValueError("Invalid scheduled_at")
+    return int(tick.timestamp())
+
+
+def process(operation, contest, tick, now):
+    # Collapse missing-publication checks and Cron jitter into the :05/:35 slot.
+    if operation == "update-aperfs" and tick is not None:
+        tick -= (tick - 300) % 1800
+    # The writer lock covers checkout through push. Persist success per phase
+    # and contest in the same commit, so retries can finish partial batches.
+    done = json.loads(state_path.read_text()) if state_path.exists() else {}
+    def due(key):
+        return tick is None or done.get(key, 0) < tick
+
+    completed = []
+    failures = []
+    if operation == "update-aperfs":
+        targets = [c.contest_screen_name for c in repository.get_contests()
+                   if c.is_rated() and (contest == c.contest_screen_name if contest else
+                   c.start_time - timedelta(hours=5) <= now < c.end_time)]
+        if contest and not targets:
+            raise ValueError("Unknown or unrated contest")
+        for name in dict.fromkeys(targets):
+            key = "aperfs/" + name
+            if not due(key):
+                continue
+            path = repository_path / (key + ".json")
+            previous = path.read_bytes() if path.exists() else None
+            try:
+                retry("aperfs", "--use-results-cache", name, verify=lambda: validate_aperfs(name))
+            except (CalledProcessError, ValueError, FileNotFoundError):
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(previous)
+                failures.append(name)
+                continue
+            completed.append(key)
+    elif due(operation):
+        if operation == "crawl-results":
+            retry("contests")
+            for c in repository.get_contests():
+                if c.is_rated() and c.end_time <= now and not repository.has_results(c.contest_screen_name):
+                    retry("results", c.contest_screen_name)
+        elif operation != "ratings-only":
+            raise ValueError("Unsupported operation")
+        for kind in ("algorithm", "heuristic"):
+            retry("ratings", "--use-results-cache", kind)
+        completed.append(operation)
+
+    if completed:
+        if tick is not None:
+            done.update({key: tick for key in completed})
+            state_path.write_text(json.dumps(done, sort_keys=True, indent=2) + "\n")
+        commit_and_push()
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("targets=" + " ".join(k for k in completed if k.startswith("aperfs/")), file=out)
+    if failures:
+        raise RuntimeError("Failed after retries: " + ", ".join(failures))
+    return bool(completed)
+
 
 def main():
-  parser = argparse.ArgumentParser(description="AC Predictor Crawler")
-  subparsers = parser.add_subparsers(title="subcommands", dest="subcommand")
-
-  subparsers.add_parser("crawl-results", help="Crawl and update results").set_defaults(handler=do_crawl_results)
-  subparsers.add_parser("refresh-results", help="Refresh results").set_defaults(handler=do_refresh_results)
-  subparsers.add_parser("update-aperfs", help="Update aperfs").set_defaults(handler=do_update_aperfs)
-
-  args = parser.parse_args()
-
-  if hasattr(args, "handler"):
-    args.handler()
-  else:
-    parser.print_help()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=["update-aperfs", "crawl-results", "ratings-only"])
+    parser.add_argument("--contest")
+    args = parser.parse_args()
+    if args.contest and args.operation != "update-aperfs":
+        parser.error("--contest requires update-aperfs")
+    init_repository()
+    now = datetime.now(timezone.utc)
+    tick = scheduled_time(os.environ.get("SCHEDULED_AT"), now)
+    if not process(args.operation, args.contest, tick, now):
+        print("No due work")
+        raise SystemExit(75)

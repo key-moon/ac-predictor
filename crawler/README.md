@@ -4,24 +4,30 @@
 ```sh
 # install
 pip install -e .
-# set repository path
-export REPOSITORY_PATH=~/ghq/github.com/key-moon/ac-predictor-data
+# Use a new dedicated directory for local testing.
+git clone --depth=1 --no-tags https://github.com/key-moon/ac-predictor-data.git ../ac-predictor-data-test
+export REPOSITORY_PATH="$(cd ../ac-predictor-data-test && pwd)"
 # login by your atcoder account
 ac-predictor-crawler login
 ```
 ## usage
 
-自動更新
-```sh
-# 成績表の差分更新
-ac-predictor-crawler-runner crawl-results
-# 成績表の全体更新
-ac-predictor-crawler-runner refresh-results
-# aperfs の更新
-ac-predictor-crawler-runner update-aperfs
-```
+### 自動更新（日本時間）
 
-手動で更新
+Cloudflare Worker が GitHub Actions の [crawler](https://github.com/key-moon/ac-predictor/actions/workflows/crawler.yaml) を起動します。
+
+- 5分ごとに公開 contest-details.json で開始5時間前から終了までの Rated 大会を選びます。対象があれば毎時05分と35分に prepare-contests を実行します。間の時刻は公開 APerf が404の場合のみ再試行します。
+- 毎日09時の sync-results は大会一覧と未取得の終了済み大会の結果を取得し、ratings を計算します。土曜09時10分の追加実行は ratings_only を指定し、保存済み結果から ratings だけを計算します。
+- データの書き込みは checkout から公開確認まで共通キューで直列化します。runner は変更を commit して master に push します。履歴を深くしたり強制 push したりしないでください。
+
+### 障害時の確認
+
+1. Worker の scheduledAt と workflow_run_id を Actions の実行に対応付けます。skipped は起動対象なしです。
+2. Run crawler の終了値と対象大会を確認します。処理済みの枠はスキップし、Healthchecks には実行した処理の成否を送ります。
+3. APerf は data_sha の Pages 成功と公開 JSON の内容一致を Verify Pages and public APerf で確認します。失敗時は対象大会だけを指定して再実行できます。Run workflow で prepare-contests を選び、contest に大会 ID を入力し、scheduled_at は空欄にします。
+4. 切り戻し時は実行中と待機中の書き込みを確認し、対象のコード変更を revert します。Worker のみを戻す際も Actions の入力形式と起動元の重複に注意してください。データ履歴は戻しません。
+
+### 手動で更新（ローカル）
 ```sh
 # コンテスト一覧の差分更新
 ac-predictor-crawler contests

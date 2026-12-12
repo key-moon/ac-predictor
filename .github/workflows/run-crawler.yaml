@@ -3,8 +3,14 @@ name: run crawler
 on:
   workflow_call:
     inputs:
-      command:
+      operation:
         required: true
+        type: string
+      contest:
+        required: false
+        type: string
+      scheduled_at:
+        required: false
         type: string
       data-repository:
         required: true
@@ -19,26 +25,32 @@ on:
 
 jobs:
   run-crawler:
+    if: github.ref == 'refs/heads/master' && github.repository == 'key-moon/ac-predictor'
+    timeout-minutes: 45
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: ac-predictor-data-writer
+      queue: max
     env:
-      REPOSITORY_PATH: ./ac-predictor-data # TODO: make absolute paths
+      REPOSITORY_PATH: ${{ github.workspace }}/ac-predictor-data
+      SCHEDULED_AT: ${{ inputs.scheduled_at }}
     steps:
-      - name: Setup deploy key
-        run: |
-          mkdir -p ~/.ssh
-          echo '${{ secrets.DATA_DEPLOY_KEY }}' > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
       - name: Checkout crawler
         uses: actions/checkout@v4
         with:
           path: ac-predictor
+          persist-credentials: false
 
       - name: Checkout data
         uses: actions/checkout@v4
         with:
             repository: ${{ inputs.data-repository }}
+            ref: refs/heads/master
             path: ac-predictor-data
+            fetch-depth: 1
+            fetch-tags: false
             ssh-key: ${{ secrets.DATA_DEPLOY_KEY }}
 
       - name: Install Python
@@ -46,18 +58,57 @@ jobs:
         with:
           python-version: '3.10'
           cache: 'pip'
+          cache-dependency-path: ac-predictor/crawler/requirements.txt
 
       - name: Install crawler
         run: |
           pip install -e ac-predictor/crawler
 
       - name: Setup crawler
+        env:
+          ATCODER_SESSION: ${{ secrets.ATCODER_SESSION }}
         run: |
-          git config --global user.name ac-predictor
-          git config --global user.email kymn0116+ac-predictor@gmail.com
-          ac-predictor-crawler login --session '${{ secrets.ATCODER_SESSION }}'
+          git -C "$REPOSITORY_PATH" config user.name ac-predictor
+          git -C "$REPOSITORY_PATH" config user.email kymn0116+ac-predictor@gmail.com
+          ac-predictor-crawler login --session "$ATCODER_SESSION"
 
       - name: Run crawler
+        id: crawl
+        env:
+          HEALTHCHECK_UUID: ${{ secrets.HEALTHCHECK_UUID }}
+          OPERATION: ${{ inputs.operation }}
+          CONTEST: ${{ inputs.contest }}
         run: |
-          ${{ inputs.command }}
-          curl -fsS -m 10 --retry 5 https://hc-ping.com/${{ secrets.HEALTHCHECK_UUID }}/$?
+          status=0
+          case "$OPERATION" in
+            update-aperfs)
+              args=(update-aperfs)
+              if [[ -n "$CONTEST" ]]; then args+=(--contest "$CONTEST"); fi
+              ;;
+            crawl-results|ratings-only)
+              if [[ -n "$CONTEST" ]]; then
+                echo "::error::contest is only valid with update-aperfs"
+                exit 2
+              fi
+              args=("$OPERATION")
+              ;;
+            *)
+              echo "::error::unsupported crawler operation"
+              exit 2
+              ;;
+          esac
+          ac-predictor-crawler-runner "${args[@]}" || status=$?
+          if [[ "$status" == 75 ]]; then echo "crawler skipped"; exit 0; fi
+          if [[ -n "$HEALTHCHECK_UUID" ]] && ! curl -fs -m 10 --retry 5 "https://hc-ping.com/$HEALTHCHECK_UUID/$status" >/dev/null; then
+            echo "::warning::Could not notify Healthchecks"
+          fi
+          echo "crawler exit=$status"
+          exit "$status"
+
+      - name: Verify Pages and public APerf
+        if: always() && steps.crawl.outputs.targets != ''
+        env:
+          TARGETS: ${{ steps.crawl.outputs.targets }}
+        run: |
+          read -ra targets <<< "$TARGETS"
+          python ac-predictor/crawler/runner/verify.py "$REPOSITORY_PATH" "${targets[@]}"

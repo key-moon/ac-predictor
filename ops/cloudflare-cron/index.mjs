@@ -25,21 +25,20 @@ export function selectContests(contests, scheduledTime) {
     && Number.isFinite(contest.startTime)
     && Number.isFinite(contest.duration)
     && contest.startTime - FIVE_HOURS <= now
-    && now <= contest.startTime + contest.duration)
+    && now < contest.startTime + contest.duration)
     .map((contest) => contest.contestScreenName);
 }
 
 async function planFor(event, mode, fetchImpl) {
   const cron = event.cron.toUpperCase();
   if (cron === DAILY_CRON) {
-    if (new Date(event.scheduledTime).getUTCDay() === 6) return null;
-    return { plan: "sync-results", full_refresh: false };
+    return { plan: "sync-results", ratings_only: false };
   }
-  if (cron === WEEKLY_CRON) return { plan: "sync-results", full_refresh: true };
+  if (cron === WEEKLY_CRON) return { plan: "sync-results", ratings_only: true };
   if (cron !== PREPARE_CRON) throw new Error("Unexpected Cloudflare Cron expression");
-  if (mode === "probe") return { plan: "prepare-contests", full_refresh: false };
+  if (mode === "probe") return { plan: "prepare-contests", ratings_only: false };
 
-  if (new Date(event.scheduledTime).getUTCMinutes() % 30 !== 5) return null;
+  const minute = new Date(event.scheduledTime).getUTCMinutes() % 30;
   const response = await fetchImpl(CONTESTS_URL, {
     headers: { Accept: "application/json", "User-Agent": "ac-predictor-cloudflare-cron" },
     redirect: "manual",
@@ -54,7 +53,21 @@ async function planFor(event, mode, fetchImpl) {
   }
   const selected = selectContests(contests, event.scheduledTime);
   if (selected.length === 0) return null;
-  return { plan: "prepare-contests", full_refresh: false, selected };
+  // Between normal slots, only recover a missing initial publication.
+  // Reuse the slot in the writer to avoid duplicate work during Pages lag.
+  if (minute !== 5) {
+    let missing = false;
+    for (const name of selected) {
+      if (!/^[a-z0-9_-]+$/i.test(name)) throw new Error("Invalid contest identifier");
+      const check = await fetchImpl("https://data.ac-predictor.com/aperfs/" + name + ".json", {
+        method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(10_000),
+      });
+      if (check.status === 404) { missing = true; break; }
+      if (!check.ok) throw new Error("APerf check failed: " + check.status);
+    }
+    if (!missing) return null;
+  }
+  return { plan: "prepare-contests", ratings_only: false, selected };
 }
 
 export async function dispatch(event, env, fetchImpl = fetch) {
@@ -78,7 +91,7 @@ export async function dispatch(event, env, fetchImpl = fetch) {
       ref: "master",
       inputs: {
         plan: plan.plan,
-        full_refresh: plan.full_refresh,
+        ratings_only: plan.ratings_only,
         probe: mode === "probe",
         scheduled_at: scheduledAt,
       },
