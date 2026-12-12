@@ -1,4 +1,4 @@
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List, Literal
 from ac_predictor_crawler.logger import logger
@@ -17,14 +17,10 @@ class HistoryRecord:
   ContestNameEn: str
   EndTime: datetime
 
-_HISTORY_FIELDS = frozenset(field.name for field in fields(HistoryRecord))
-
 def _hook(obj):
   if "IsRated" not in obj: return obj
-  # AtCoder can add fields (e.g. StartTime) without changing the data we need.
-  data = {key: value for key, value in obj.items() if key in _HISTORY_FIELDS}
-  data["EndTime"] = datetime.strptime(data["EndTime"], "%Y-%m-%dT%H:%M:%S%z")
-  return HistoryRecord(**data)
+  obj["EndTime"] = datetime.strptime(obj["EndTime"], "%Y-%m-%dT%H:%M:%S%z")
+  return HistoryRecord(**obj)
 
 def get_history(user_screen_name: str, contest_type: Literal["algorithm", "heuristic"]) -> List[HistoryRecord]:
   session = get_atcodersession()
