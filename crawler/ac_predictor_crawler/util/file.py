@@ -4,7 +4,8 @@ from typing import Union
 def write(path: str, content: Union[str, bytes]):
   os.makedirs(os.path.dirname(path), exist_ok=True)
   if isinstance(content, bytes):
-    open(path, "wb").write(content)
+    with open(path, "wb") as stream:
+      stream.write(content)
   if isinstance(content, str):
-    open(path, "w").write(content)
-  
+    with open(path, "w") as stream:
+      stream.write(content)

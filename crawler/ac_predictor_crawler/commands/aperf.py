@@ -28,7 +28,7 @@ def _handler(res: Namespace):
   if res.use_aperf_cache:
     try:
       aperfs = repo.get_aperfs(contest_screen_name)
-    except:
+    except FileNotFoundError:
       logger.warn("aperfs cache not found")
       aperfs = {}
   else:
@@ -43,7 +43,9 @@ def _handler(res: Namespace):
   affective_contests = [contest for contest in contests if contest.contest_type == this_info.contest_type and contest.is_rated() and contest.start_time < this_info.start_time]
   logger.debug(f'{len(affective_contests)=}')
   missing_users = set([data["UserScreenName"] for data in standings["StandingsData"] if data["IsRated"] and data["UserScreenName"] not in aperfs])
-  logger.debug(f'{len(missing_users)=}')
+  print(f"standings={len(standings['StandingsData'])} missing={len(missing_users)}")
+  if not missing_users:
+    return
   logger.info("gathering histories from results...")
   for contest in tqdm(sorted(affective_contests, key=lambda contest: contest.start_time)):
     if res.use_results_cache:
@@ -79,9 +81,10 @@ def _handler(res: Namespace):
     if standingsData["Competitions"] == 0: continue
     history_required.append(user_screen_name)
 
-  for user_screen_name in tqdm(history_required):    
+  print(f"local={len(histories)} history_required={len(history_required)}")
+  for user_screen_name in tqdm(history_required):
     history = get_history(user_screen_name, this_info.contest_type)
-    
+
     valid_contests = [record for record in history if record.IsRated and record.EndTime < this_info.start_time]
     if len(valid_contests) == 0: continue
     valid_contests.sort(key=lambda x: x.EndTime)
@@ -89,6 +92,8 @@ def _handler(res: Namespace):
 
   logger.info(f"gathering histories from results...")
   aperfs.update({ key: calc_aperf(history) for key, history in histories.items() })
+  if not aperfs:
+    raise ValueError("Empty APerf")
   repo.store_aperfs(contest_screen_name, aperfs)
 
 aperfs_command = SubCommand(

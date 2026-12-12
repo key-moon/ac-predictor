@@ -8,8 +8,8 @@ on:
         type: choice
         options: [prepare-contests, sync-results]
         required: true
-      full_refresh:
-        description: Re-fetch all results (sync-results only)
+      ratings_only:
+        description: Recompute only ratings from cached results (sync-results only)
         type: boolean
         default: false
       contest:
@@ -19,7 +19,7 @@ on:
       probe:
         description: Verify dispatch without reading or writing contest data
         type: boolean
-        default: true
+        default: false
       scheduled_at:
         description: UTC timestamp of the external cron event
         type: string
@@ -40,13 +40,12 @@ jobs:
     steps:
       - id: plan
         env:
-          PROBE: ${{ inputs.probe }}
           PLAN: ${{ inputs.plan }}
-          FULL_REFRESH: ${{ inputs.full_refresh }}
+          RATINGS_ONLY: ${{ inputs.ratings_only }}
           CONTEST: ${{ inputs.contest }}
         run: |
-          [[ "$PROBE" == true ]] || { echo '::error::Probe only during rollout'; exit 2; }
-          case "$PLAN:$FULL_REFRESH" in
+          [[ -z "$CONTEST" || "$CONTEST" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+          case "$PLAN:$RATINGS_ONLY" in
             prepare-contests:false)
               echo 'operation=update-aperfs' >> "$GITHUB_OUTPUT"
               echo 'healthcheck=aperfs' >> "$GITHUB_OUTPUT"
@@ -58,7 +57,7 @@ jobs:
               ;;
             sync-results:true)
               [[ -z "$CONTEST" ]] || { echo '::error::contest is only valid for prepare-contests'; exit 2; }
-              echo 'operation=refresh-results' >> "$GITHUB_OUTPUT"
+              echo 'operation=ratings-only' >> "$GITHUB_OUTPUT"
               echo 'healthcheck=refresh' >> "$GITHUB_OUTPUT"
               ;;
             *) echo '::error::invalid plan options'; exit 2 ;;
@@ -70,3 +69,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: echo 'Dispatch reached the unified Actions entry; crawler not run.'
+
+  run:
+    needs: validate
+    if: ${{ !inputs.probe }}
+    uses: ./.github/workflows/run-crawler.yaml
+    with:
+      scheduled_at: ${{ inputs.scheduled_at }}
+      data-repository: key-moon/ac-predictor-data
+      operation: ${{ needs.validate.outputs.operation }}
+      contest: ${{ inputs.contest }}
+    secrets:
+      ATCODER_SESSION: ${{ secrets.ATCODER_SESSION }}
+      HEALTHCHECK_UUID: ${{ needs.validate.outputs.healthcheck == 'aperfs' && secrets.UPDATE_APERFS_UUID || (needs.validate.outputs.healthcheck == 'refresh' && secrets.REFRESH_RESULTS_UUID || secrets.CRAWL_RESULTS_UUID) }}
+      DATA_DEPLOY_KEY: ${{ secrets.DATA_DEPLOY_KEY }}
