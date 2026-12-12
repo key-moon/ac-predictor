@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'ops/cloudflare-cron/index.mjs'
+      - 'ops/cloudflare-cron/schedule.mjs'
       - 'ops/cloudflare-cron/wrangler.toml'
       - '.github/workflows/20-deploy-cloudflare-cron.yaml'
   workflow_dispatch:

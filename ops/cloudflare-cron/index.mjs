@@ -1,71 +1,20 @@
+import { planAt } from "./schedule.mjs";
+
 const WORKFLOW_URL = "https://api.github.com/repos/key-moon/ac-predictor/actions/workflows/crawler.yaml/dispatches";
 const CONTESTS_URL = "https://data.ac-predictor.com/contest-details.json";
-const PREPARE_CRON = "*/5 * * * *";
-const DAILY_CRON = "0 0 * * *";
-const WEEKLY_CRON = "10 0 * * SAT";
-const FIVE_HOURS = 5 * 60 * 60;
-const FUTURE_COVERAGE = 7 * 24 * 60 * 60;
 
-function isRated(contest) {
-  return Array.isArray(contest.ratedrange)
-    && contest.ratedrange.length === 2
-    && contest.ratedrange.every(Number.isFinite)
-    && contest.ratedrange[0] <= contest.ratedrange[1];
-}
-
-export function selectContests(contests, scheduledTime) {
-  if (!Array.isArray(contests)) throw new Error("Contest metadata is not an array");
-  const now = scheduledTime / 1000;
-  if (!contests.some((contest) => Number.isFinite(contest.startTime)
-      && contest.startTime >= now + FUTURE_COVERAGE)) {
-    throw new Error("Contest metadata does not have enough future coverage");
-  }
-  return contests.filter((contest) => isRated(contest)
-    && typeof contest.contestScreenName === "string"
-    && Number.isFinite(contest.startTime)
-    && Number.isFinite(contest.duration)
-    && contest.startTime - FIVE_HOURS <= now
-    && now < contest.startTime + contest.duration)
-    .map((contest) => contest.contestScreenName);
-}
-
-async function planFor(event, mode, fetchImpl) {
-  const cron = event.cron.toUpperCase();
-  if (cron === DAILY_CRON) return { plan: "sync-results", use_cached_results: true };
-  if (cron === WEEKLY_CRON) return { plan: "sync-results", use_cached_results: false };
-  if (cron !== PREPARE_CRON) throw new Error("Unexpected Cloudflare Cron expression");
-  if (mode === "probe") return { plan: "prepare-contests" };
-
-  const minute = new Date(event.scheduledTime).getUTCMinutes() % 30;
+async function loadContests(fetchImpl) {
   const response = await fetchImpl(CONTESTS_URL, {
     headers: { Accept: "application/json", "User-Agent": "ac-predictor-cloudflare-cron" },
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`Contest metadata fetch failed: ${response.status}`);
-  let contests;
   try {
-    contests = await response.json();
+    return await response.json();
   } catch {
     throw new Error("Contest metadata is invalid JSON");
   }
-  const selected = selectContests(contests, event.scheduledTime);
-  if (selected.length === 0) return null;
-  // Between normal slots, only recover a missing initial publication.
-  // Reuse the slot in the writer to avoid duplicate work during Pages lag.
-  if (minute !== 5) {
-    let missing = false;
-    for (const name of selected) {
-      if (!/^[a-z0-9_-]+$/i.test(name)) throw new Error("Invalid contest identifier");
-      const check = await fetchImpl("https://data.ac-predictor.com/aperfs/" + name + ".json", {
-        method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(10_000),
-      });
-      if (check.status === 404) { missing = true; break; }
-      if (!check.ok) throw new Error("APerf check failed: " + check.status);
-    }
-    if (!missing) return null;
-  }
-  return { plan: "prepare-contests", selected };
 }
 
 export async function dispatch(event, env, fetchImpl = fetch) {
@@ -73,7 +22,7 @@ export async function dispatch(event, env, fetchImpl = fetch) {
   if (!["probe", "live"].includes(mode)) throw new Error("Invalid dispatch mode");
   if (!env.GITHUB_ACTIONS_TOKEN) throw new Error("Missing GitHub Actions token binding");
 
-  const plan = await planFor(event, mode, fetchImpl);
+  const plan = await planAt(event.scheduledTime, mode === "probe" ? null : () => loadContests(fetchImpl));
   const scheduledAt = new Date(event.scheduledTime).toISOString();
   if (plan === null) return { scheduledAt, mode, status: "skipped" };
   const response = await fetchImpl(WORKFLOW_URL, {
@@ -88,8 +37,7 @@ export async function dispatch(event, env, fetchImpl = fetch) {
     body: JSON.stringify({
       ref: "master",
       inputs: {
-        plan: plan.plan,
-        use_cached_results: plan.use_cached_results,
+        ...plan,
         probe: mode === "probe",
         scheduled_at: scheduledAt,
       },

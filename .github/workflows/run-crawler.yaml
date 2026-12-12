@@ -20,6 +20,8 @@ on:
         required: true
       HEALTHCHECK_UUID:
         required: true
+      REFRESH_HEALTHCHECK_UUID:
+        required: false
       DATA_DEPLOY_KEY:
         required: true
 
@@ -77,14 +79,23 @@ jobs:
         id: crawl
         env:
           HEALTHCHECK_UUID: ${{ secrets.HEALTHCHECK_UUID }}
+          REFRESH_HEALTHCHECK_UUID: ${{ secrets.REFRESH_HEALTHCHECK_UUID }}
           OPERATION: ${{ inputs.operation }}
           CONTEST: ${{ inputs.contest }}
         run: |
           status=0
           case "$OPERATION" in
             update-aperfs)
-              args=(update-aperfs)
-              if [[ -n "$CONTEST" ]]; then args+=(--contest "$CONTEST"); fi
+              if [[ -z "$CONTEST" && -z "$SCHEDULED_AT" ]]; then
+                CONTEST=$(node --input-type=module -e '
+                  import { readFileSync } from "node:fs";
+                  import { selectContests } from "./ac-predictor/ops/cloudflare-cron/schedule.mjs";
+                  const data = readFileSync(process.env.REPOSITORY_PATH + "/contest-details.json");
+                  console.log(selectContests(JSON.parse(data), Date.now()).join(","));
+                ')
+                if [[ -z "$CONTEST" ]]; then echo "crawler skipped"; exit 0; fi
+              fi
+              args=(update-aperfs --contest "$CONTEST")
               ;;
             crawl-results|refresh-results)
               if [[ -n "$CONTEST" ]]; then
@@ -100,9 +111,12 @@ jobs:
           esac
           ac-predictor-crawler-runner "${args[@]}" || status=$?
           if [[ "$status" == 75 ]]; then echo "crawler skipped"; exit 0; fi
-          if [[ -n "$HEALTHCHECK_UUID" ]] && ! curl -fs -m 10 --retry 5 "https://hc-ping.com/$HEALTHCHECK_UUID/$status" >/dev/null; then
-            echo "::warning::Could not notify Healthchecks"
-          fi
+          # A full refresh also satisfies the daily sync check.
+          for uuid in "$HEALTHCHECK_UUID" "$REFRESH_HEALTHCHECK_UUID"; do
+            if [[ -n "$uuid" ]] && ! curl -fs -m 10 --retry 5 "https://hc-ping.com/$uuid/$status" >/dev/null; then
+              echo "::warning::Could not notify Healthchecks"
+            fi
+          done
           echo "crawler exit=$status"
           exit "$status"
 

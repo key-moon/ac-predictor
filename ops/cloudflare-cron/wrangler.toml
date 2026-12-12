@@ -8,7 +8,7 @@ preview_urls = false
 DISPATCH_MODE = "live"
 
 [triggers]
-crons = ["*/5 * * * *", "0 0 * * *", "10 0 * * SAT"]
+crons = ["*/10 * * * *"]
 
 [observability]
 enabled = true

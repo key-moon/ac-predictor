@@ -13,7 +13,7 @@ on:
         type: boolean
         default: true
       contest:
-        description: Optional single contest for prepare-contests recovery
+        description: Comma-separated contest IDs for prepare-contests (blank selects active contests)
         type: string
         required: false
       probe:
@@ -25,7 +25,7 @@ on:
         type: string
         required: false
 
-run-name: crawler ${{ inputs.plan }} ${{ inputs.plan == 'sync-results' && (inputs.use_cached_results && 'missing' || 'all') || '' }} ${{ inputs.contest || inputs.scheduled_at || github.run_id }}
+run-name: crawler ${{ inputs.plan }} ${{ inputs.plan == 'sync-results' && (inputs.use_cached_results && 'missing' || 'all') || '' }} ${{ inputs.scheduled_at || inputs.contest || github.run_id }}
 
 permissions:
   contents: read
@@ -44,7 +44,7 @@ jobs:
           USE_CACHED_RESULTS: ${{ inputs.use_cached_results }}
           CONTEST: ${{ inputs.contest }}
         run: |
-          [[ -z "$CONTEST" || "$CONTEST" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+          [[ -z "$CONTEST" || "$CONTEST" =~ ^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$ ]] || exit 2
           case "$PLAN:$USE_CACHED_RESULTS" in
             prepare-contests:*)
               echo 'operation=update-aperfs' >> "$GITHUB_OUTPUT"
@@ -84,5 +84,6 @@ jobs:
       contest: ${{ inputs.contest }}
     secrets:
       ATCODER_SESSION: ${{ secrets.ATCODER_SESSION }}
-      HEALTHCHECK_UUID: ${{ needs.validate.outputs.healthcheck == 'aperfs' && secrets.UPDATE_APERFS_UUID || (needs.validate.outputs.healthcheck == 'refresh' && secrets.REFRESH_RESULTS_UUID || secrets.CRAWL_RESULTS_UUID) }}
+      HEALTHCHECK_UUID: ${{ needs.validate.outputs.healthcheck == 'aperfs' && secrets.UPDATE_APERFS_UUID || secrets.CRAWL_RESULTS_UUID }}
+      REFRESH_HEALTHCHECK_UUID: ${{ needs.validate.outputs.healthcheck == 'refresh' && secrets.REFRESH_RESULTS_UUID || '' }}
       DATA_DEPLOY_KEY: ${{ secrets.DATA_DEPLOY_KEY }}

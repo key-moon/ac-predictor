@@ -20,10 +20,10 @@ class TickTest(TestCase):
         with patch.dict(os.environ, REPOSITORY_PATH=temp.name):
             from runner import main
             self.m = importlib.reload(main)
-        self.now = datetime(2026, 12, 12, 12, 5, tzinfo=timezone.utc)
+        self.now = datetime(2026, 12, 12, 12, 10, tzinfo=timezone.utc)
         self.tick = int(self.now.timestamp())
         self.contests = [SimpleNamespace(contest_screen_name=name, is_rated=lambda: True,
-                        start_time=self.now - timedelta(minutes=5),
+                        start_time=self.now - timedelta(minutes=10),
                         end_time=self.now + timedelta(minutes=95)) for name in ("abc488", "other")]
         self.m.repository.get_contests = lambda: self.contests
 
@@ -36,7 +36,7 @@ class TickTest(TestCase):
                 raise subprocess.CalledProcessError(1, args)
             self.m.repository.store_aperfs(name, {"u": 123})
         def run(tick):
-            return self.m.process("update-aperfs", None, tick, self.now)
+            return self.m.process("update-aperfs", "abc488,other", tick, self.now)
         with patch.object(self.m, "commit_and_push") as push, patch.object(self.m, "run", fake), patch("time.sleep"):
             with self.assertRaisesRegex(RuntimeError, "other"):
                 run(self.tick)
@@ -44,18 +44,30 @@ class TickTest(TestCase):
             self.assertTrue(run(self.tick))
             self.assertFalse(run(self.tick - 1800))
             self.assertFalse(run(self.tick))
-            for offset in [1, 300, 345, 600, 1500, 1799]:
-                self.assertFalse(run(self.tick + offset))
+            same_minute = self.now.replace(second=52)
+            self.assertFalse(run(self.m.scheduled_time(same_minute.isoformat(), same_minute)))
             self.assertEqual(names, ["abc488"] + ["other"] * 4)
             self.assertEqual(push.call_count, 2)
             self.assertTrue(run(self.tick + 1800))
 
-    def test_overlapping_plans_have_independent_progress(self):
+    def test_only_requested_targets_run_and_expired_dispatches_skip(self):
         with patch.object(self.m, "commit_and_push"), patch.object(self.m, "retry") as retry:
-            for plan in ("refresh-results", "crawl-results"):
-                self.assertTrue(self.m.process(plan, None, self.tick, self.now))
-                self.assertFalse(self.m.process(plan, None, self.tick, self.now))
-                self.assertFalse(self.m.process(plan, None, self.tick-1, self.now))
+            with self.assertRaises(ValueError):
+                self.m.process("update-aperfs", None, self.tick, self.now)
+            with self.assertRaises(ValueError):
+                self.m.process("update-aperfs", "abc488,invalid", self.tick, self.now)
+            self.assertTrue(self.m.process("update-aperfs", "abc488,abc488", self.tick, self.now))
+            self.assertFalse(self.m.process("update-aperfs", "other", self.tick, self.contests[1].end_time))
+            self.assertEqual([c.args[-1] for c in retry.call_args_list], ["abc488"])
+            self.assertTrue(self.m.process("update-aperfs", "other", None, self.contests[1].end_time))
+
+    def test_daily_and_weekly_share_one_sync_slot(self):
+        with patch.object(self.m, "commit_and_push"), patch.object(self.m, "retry") as retry:
+            self.assertTrue(self.m.process("refresh-results", None, self.tick, self.now))
+            self.assertFalse(self.m.process("crawl-results", None, self.tick, self.now))
+            self.assertFalse(self.m.process("refresh-results", None, self.tick, self.now))
+            self.assertTrue(self.m.process("crawl-results", None, self.tick+86400, self.now))
+            self.assertFalse(self.m.process("refresh-results", None, self.tick, self.now))
             self.assertEqual([c.args[0] for c in retry.call_args_list],
                              ["contests", "ratings", "ratings"] * 2)
 
@@ -65,11 +77,11 @@ class TickTest(TestCase):
                 is_rated=lambda n=name: n != "unrated", end_time=self.now))
         for name in ("abc487", "ahc075"):
             self.m.repository.store_results(name, [])
-        for plan, names in (("crawl-results", ["abc486"]),
-                            ("refresh-results", ["abc487", "ahc075", "abc486"])):
+        for plan, tick, names in (("crawl-results", self.tick-86400, ["abc486"]),
+                                  ("refresh-results", self.tick, ["abc487", "ahc075", "abc486"])):
             with patch.object(self.m, "commit_and_push") as push, patch.object(self.m, "retry") as retry:
-                self.assertTrue(self.m.process(plan, None, self.tick, self.now))
-                self.assertFalse(self.m.process(plan, None, self.tick, self.now))
+                self.assertTrue(self.m.process(plan, None, tick, self.now))
+                self.assertFalse(self.m.process(plan, None, tick, self.now))
                 self.assertEqual([c.args for c in retry.call_args_list], [
                     ("contests",), *(("results", name) for name in names),
                     ("ratings", "--use-results-cache", "algorithm"),

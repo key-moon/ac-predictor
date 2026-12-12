@@ -20,11 +20,12 @@ ac-predictor-crawler-runner() { echo "args=$*"; return "$RC"; }
 curl() { echo "ping=${!#}" >&2; return 1; }
 """
         for operation, contest, rc in [
-            ("update-aperfs", "abc488", 0), ("update-aperfs", "abc488", 1), ("update-aperfs", "abc488", 75),
-            ("crawl-results", "", 0), ("refresh-results", "", 0), ("refresh-results", "", 1),
+            ("update-aperfs", "abc488,ahc074", 0), ("update-aperfs", "abc488", 1), ("update-aperfs", "abc488", 75),
+            ("crawl-results", "", 0), ("refresh-results", "", 0), ("refresh-results", "", 1), ("refresh-results", "", 75),
         ]:
             result = subprocess.run(["bash", "-e", "-c", fake + shell], capture_output=True,
                 text=True, env=dict(os.environ, HEALTHCHECK_UUID="test", OPERATION=operation,
+                                    REFRESH_HEALTHCHECK_UUID="weekly" if operation == "refresh-results" else "",
                                     CONTEST=contest, RC=str(rc)))
             self.assertEqual(result.returncode, 0 if rc == 75 else rc)
             self.assertIn(f"args={operation}" + (f" --contest {contest}" if contest else ""), result.stdout)
@@ -32,6 +33,9 @@ curl() { echo "ping=${!#}" >&2; return 1; }
                 self.assertNotIn("ping=", result.stderr)
             else:
                 self.assertIn(f"ping=https://hc-ping.com/test/{rc}", result.stderr)
+                self.assertEqual(result.stderr.count("ping="), 2 if operation == "refresh-results" else 1)
+                if operation == "refresh-results":
+                    self.assertIn(f"ping=https://hc-ping.com/weekly/{rc}", result.stderr)
 
     def test_plan_contract(self):
         folder = Path(__file__).resolve().parents[2] / ".github/workflows"
@@ -46,7 +50,8 @@ curl() { echo "ping=${!#}" >&2; return 1; }
             with TemporaryDirectory() as folder:
                 output = Path(folder) / "output"
                 env = dict(os.environ, PLAN=plan, USE_CACHED_RESULTS=use_cached,
-                           CONTEST="", GITHUB_OUTPUT=str(output))
+                           CONTEST="abc488,ahc074" if plan == "prepare-contests" else "",
+                           GITHUB_OUTPUT=str(output))
                 subprocess.run(["bash", "-e", "-c", shell], env=env, check=True)
                 self.assertEqual(output.read_text().splitlines(),
                                  [f"operation={operation}", f"healthcheck={healthcheck}"])

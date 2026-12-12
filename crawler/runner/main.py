@@ -63,13 +63,10 @@ def scheduled_time(value, now):
     tick = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if tick.tzinfo is None or tick > now + timedelta(minutes=1):
         raise ValueError("Invalid scheduled_at")
-    return int(tick.timestamp())
+    return int(tick.replace(second=0, microsecond=0).timestamp())
 
 
 def process(operation, contest, tick, now):
-    # Collapse missing-publication checks and Cron jitter into the :05/:35 slot.
-    if operation == "update-aperfs" and tick is not None:
-        tick -= (tick - 300) % 1800
     # The writer lock covers checkout through push. Persist success per phase
     # and contest in the same commit, so retries can finish partial batches.
     done = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -79,12 +76,15 @@ def process(operation, contest, tick, now):
     completed = []
     failures = []
     if operation == "update-aperfs":
-        targets = [c.contest_screen_name for c in repository.get_contests()
-                   if c.is_rated() and (contest == c.contest_screen_name if contest else
-                   c.start_time - timedelta(hours=5) <= now < c.end_time)]
-        if contest and not targets:
-            raise ValueError("Unknown or unrated contest")
-        for name in dict.fromkeys(targets):
+        # The Worker selects the batch. A delayed scheduled run must not update
+        # a finished contest, but explicit manual recovery is still allowed.
+        rated = {c.contest_screen_name: c for c in repository.get_contests() if c.is_rated()}
+        targets = dict.fromkeys((contest or "").split(","))
+        if not targets.keys() <= rated.keys():
+            raise ValueError("Missing, unknown or unrated contest")
+        for name in targets:
+            if tick is not None and now >= rated[name].end_time:
+                continue
             key = "aperfs/" + name
             if not due(key):
                 continue
@@ -100,7 +100,7 @@ def process(operation, contest, tick, now):
                 failures.append(name)
                 continue
             completed.append(key)
-    elif due(operation):
+    elif due("sync-results"):
         if operation not in ("crawl-results", "refresh-results"):
             raise ValueError("Unsupported operation")
         retry("contests")
@@ -113,7 +113,7 @@ def process(operation, contest, tick, now):
         # Only publish after fetching the entire batch and rebuilding both ratings.
         for kind in ("algorithm", "heuristic"):
             retry("ratings", "--use-results-cache", kind)
-        completed.append(operation)
+        completed.append("sync-results")
 
     if completed:
         if tick is not None:
