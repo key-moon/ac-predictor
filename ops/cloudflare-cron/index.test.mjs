@@ -122,3 +122,16 @@ test("pre-start catch-up dispatches only for a missing publication", async () =>
     assert.equal(result.status, status === 404 ? 200 : "skipped");
   }
 });
+
+test("Worker never follows a redirect from metadata, public APerf or GitHub", async () => {
+  for (const method of ["GET", "HEAD", "POST"]) {
+    const time = scheduledTime + 300000;
+    await assert.rejects(dispatch({ cron: "*/5 * * * *", scheduledTime: time }, env,
+      async (url, options) => {
+        assert.equal(options.redirect, "manual");
+        if ((options.method || "GET") === method) return Response.redirect("https://example.org/", 302);
+        if (options.method === "HEAD") return new Response(null, { status: 404 });
+        return Response.json([abc488, future]);
+      }), /failed: 302/);
+  }
+});

@@ -60,7 +60,7 @@ async function planFor(event, mode, fetchImpl) {
     for (const name of selected) {
       if (!/^[a-z0-9_-]+$/i.test(name)) throw new Error("Invalid contest identifier");
       const check = await fetchImpl("https://data.ac-predictor.com/aperfs/" + name + ".json", {
-        method: "HEAD", redirect: "error", signal: AbortSignal.timeout(10_000),
+        method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(10_000),
       });
       if (check.status === 404) { missing = true; break; }
       if (!check.ok) throw new Error("APerf check failed: " + check.status);
