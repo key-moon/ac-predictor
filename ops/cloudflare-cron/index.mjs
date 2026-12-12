@@ -31,12 +31,10 @@ export function selectContests(contests, scheduledTime) {
 
 async function planFor(event, mode, fetchImpl) {
   const cron = event.cron.toUpperCase();
-  if (cron === DAILY_CRON) {
-    return { plan: "sync-results", ratings_only: false };
-  }
-  if (cron === WEEKLY_CRON) return { plan: "sync-results", ratings_only: true };
+  if (cron === DAILY_CRON) return { plan: "sync-results", use_cached_results: true };
+  if (cron === WEEKLY_CRON) return { plan: "sync-results", use_cached_results: false };
   if (cron !== PREPARE_CRON) throw new Error("Unexpected Cloudflare Cron expression");
-  if (mode === "probe") return { plan: "prepare-contests", ratings_only: false };
+  if (mode === "probe") return { plan: "prepare-contests" };
 
   const minute = new Date(event.scheduledTime).getUTCMinutes() % 30;
   const response = await fetchImpl(CONTESTS_URL, {
@@ -67,7 +65,7 @@ async function planFor(event, mode, fetchImpl) {
     }
     if (!missing) return null;
   }
-  return { plan: "prepare-contests", ratings_only: false, selected };
+  return { plan: "prepare-contests", selected };
 }
 
 export async function dispatch(event, env, fetchImpl = fetch) {
@@ -91,7 +89,7 @@ export async function dispatch(event, env, fetchImpl = fetch) {
       ref: "master",
       inputs: {
         plan: plan.plan,
-        ratings_only: plan.ratings_only,
+        use_cached_results: plan.use_cached_results,
         probe: mode === "probe",
         scheduled_at: scheduledAt,
       },

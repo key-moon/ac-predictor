@@ -26,7 +26,7 @@ on:
 jobs:
   run-crawler:
     if: github.ref == 'refs/heads/master' && github.repository == 'key-moon/ac-predictor'
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.operation == 'refresh-results' && 120 || 45 }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -86,7 +86,7 @@ jobs:
               args=(update-aperfs)
               if [[ -n "$CONTEST" ]]; then args+=(--contest "$CONTEST"); fi
               ;;
-            crawl-results|ratings-only)
+            crawl-results|refresh-results)
               if [[ -n "$CONTEST" ]]; then
                 echo "::error::contest is only valid with update-aperfs"
                 exit 2

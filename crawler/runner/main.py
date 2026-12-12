@@ -101,13 +101,16 @@ def process(operation, contest, tick, now):
                 continue
             completed.append(key)
     elif due(operation):
-        if operation == "crawl-results":
-            retry("contests")
-            for c in repository.get_contests():
-                if c.is_rated() and c.end_time <= now and not repository.has_results(c.contest_screen_name):
-                    retry("results", c.contest_screen_name)
-        elif operation != "ratings-only":
+        if operation not in ("crawl-results", "refresh-results"):
             raise ValueError("Unsupported operation")
+        retry("contests")
+        targets = [c.contest_screen_name for c in repository.get_contests()
+                   if c.is_rated() and c.end_time <= now
+                   and (operation == "refresh-results" or not repository.has_results(c.contest_screen_name))]
+        print(f"{operation}: fetching {len(targets)} contests", flush=True)
+        for name in targets:
+            retry("results", name)
+        # Only publish after fetching the entire batch and rebuilding both ratings.
         for kind in ("algorithm", "heuristic"):
             retry("ratings", "--use-results-cache", kind)
         completed.append(operation)
@@ -127,7 +130,7 @@ def process(operation, contest, tick, now):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["update-aperfs", "crawl-results", "ratings-only"])
+    parser.add_argument("operation", choices=["update-aperfs", "crawl-results", "refresh-results"])
     parser.add_argument("--contest")
     args = parser.parse_args()
     if args.contest and args.operation != "update-aperfs":

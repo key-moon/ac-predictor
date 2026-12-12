@@ -52,33 +52,34 @@ test("dispatches prepare once when a contest needs work", async () => {
       assert.equal(url, "https://data.ac-predictor.com/contest-details.json");
       return new Response(JSON.stringify([future, abc488]), { status: 200 });
     }
-    return githubResponse({ plan: "prepare-contests", ratings_only: false, probe: false })(url, options);
+    return githubResponse({ plan: "prepare-contests", probe: false })(url, options);
   });
   assert.equal(calls, 2);
   assert.deepEqual(result.selected, ["abc488"]);
 });
 
-test("dispatches incremental and ratings-only plans", async () => {
+test("dispatches incremental and full refresh plans", async () => {
   const weekday = Date.parse("2026-12-11T00:00:00Z");
   const daily = await dispatch({ cron: "0 0 * * *", scheduledTime: weekday }, env,
-    githubResponse({ plan: "sync-results", ratings_only: false, probe: false }, weekday));
-  const weekly = await dispatch({ cron: "10 0 * * SAT", scheduledTime }, env,
-    githubResponse({ plan: "sync-results", ratings_only: true, probe: false }));
+    githubResponse({ plan: "sync-results", use_cached_results: true, probe: false }, weekday));
+  const saturday = Date.parse("2026-12-19T00:10:00Z");
+  const weekly = await dispatch({ cron: "10 0 * * SAT", scheduledTime: saturday }, env,
+    githubResponse({ plan: "sync-results", use_cached_results: false, probe: false }, saturday));
   assert.equal(daily.status, 204);
   assert.equal(weekly.status, 204);
 });
 
-test("Saturday still refreshes metadata and missing results before ratings-only", async () => {
+test("Saturday still refreshes metadata and missing results before full refresh", async () => {
   const saturday = Date.parse("2026-12-19T00:00:00Z");
   const result = await dispatch({ cron: "0 0 * * *", scheduledTime: saturday }, env,
-    githubResponse({ plan: "sync-results", ratings_only: false, probe: false }, saturday));
+    githubResponse({ plan: "sync-results", use_cached_results: true, probe: false }, saturday));
   assert.equal(result.status, 204);
 });
 
 test("probe reaches unified workflow without reading contest metadata", async () => {
   const probeEnv = { ...env, DISPATCH_MODE: "probe" };
   const result = await dispatch({ cron: "*/5 * * * *", scheduledTime }, probeEnv,
-    githubResponse({ plan: "prepare-contests", ratings_only: false, probe: true }));
+    githubResponse({ plan: "prepare-contests", probe: true }));
   assert.equal(result.status, 204);
 });
 

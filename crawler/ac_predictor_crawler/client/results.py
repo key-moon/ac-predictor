@@ -8,4 +8,7 @@ def get_results(contest_screen_name: str):
   if not res.ok:
     logger.error(f"failed to get results ({res.reason}), {contest_screen_name=}")
     exit(1)
-  return list(map(Result.from_dict, res.json()))
+  data = res.json()
+  if not isinstance(data, list):
+    raise ValueError(f"Invalid results for {contest_screen_name}")
+  return list(map(Result.from_dict, data))

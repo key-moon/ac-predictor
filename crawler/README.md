@@ -17,7 +17,9 @@ ac-predictor-crawler login
 Cloudflare Worker が GitHub Actions の [crawler](https://github.com/key-moon/ac-predictor/actions/workflows/crawler.yaml) を起動します。
 
 - 5分ごとに公開 contest-details.json で開始5時間前から終了までの Rated 大会を選びます。対象があれば毎時05分と35分に prepare-contests を実行します。間の時刻は公開 APerf が404の場合のみ再試行します。
-- 毎日09時の sync-results は大会一覧と未取得の終了済み大会の結果を取得し、ratings を計算します。土曜09時10分の追加実行は ratings_only を指定し、保存済み結果から ratings だけを計算します。
+- 毎日09時の `sync-results`（`use_cached_results: true`） は大会一覧を更新し、終了済みの Rated 大会のうち結果が未取得のものを AtCoder から取得します。
+- 土曜09時10分の `sync-results`（`use_cached_results: false`） は大会一覧を更新し、終了済みの全 Rated 大会の結果を保存済みの分も含めて AtCoder から再取得します。
+- どちらも取得後に Algorithm と Heuristic の ratings を計算します。取得失敗時は大会ごとに最大3回試行し、失敗が続けばその実行では公開しません。過去の APerf は変更しません。
 - データの書き込みは checkout から公開確認まで共通キューで直列化します。runner は変更を commit して master に push します。履歴を深くしたり強制 push したりしないでください。
 
 ### 障害時の確認

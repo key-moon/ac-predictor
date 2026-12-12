@@ -52,12 +52,60 @@ class TickTest(TestCase):
 
     def test_overlapping_plans_have_independent_progress(self):
         with patch.object(self.m, "commit_and_push"), patch.object(self.m, "retry") as retry:
-            for plan in ("ratings-only", "crawl-results"):
+            for plan in ("refresh-results", "crawl-results"):
                 self.assertTrue(self.m.process(plan, None, self.tick, self.now))
                 self.assertFalse(self.m.process(plan, None, self.tick, self.now))
                 self.assertFalse(self.m.process(plan, None, self.tick-1, self.now))
             self.assertEqual([c.args[0] for c in retry.call_args_list],
-                             ["ratings", "ratings", "contests", "ratings", "ratings"])
+                             ["contests", "ratings", "ratings"] * 2)
+
+    def test_weekly_refetches_cached_results_before_both_ratings(self):
+        for name in ("abc487", "ahc075", "abc486", "unrated"):
+            self.contests.append(SimpleNamespace(contest_screen_name=name,
+                is_rated=lambda n=name: n != "unrated", end_time=self.now))
+        for name in ("abc487", "ahc075"):
+            self.m.repository.store_results(name, [])
+        for plan, names in (("crawl-results", ["abc486"]),
+                            ("refresh-results", ["abc487", "ahc075", "abc486"])):
+            with patch.object(self.m, "commit_and_push") as push, patch.object(self.m, "retry") as retry:
+                self.assertTrue(self.m.process(plan, None, self.tick, self.now))
+                self.assertFalse(self.m.process(plan, None, self.tick, self.now))
+                self.assertEqual([c.args for c in retry.call_args_list], [
+                    ("contests",), *(("results", name) for name in names),
+                    ("ratings", "--use-results-cache", "algorithm"),
+                    ("ratings", "--use-results-cache", "heuristic")])
+                push.assert_called_once()
+
+    def test_failed_refresh_does_not_publish_partial_results_or_mark_done(self):
+        for c in self.contests:
+            c.end_time = self.now
+        calls = []
+        def fake(args, check):
+            calls.append(args[-1])
+            if args[-1] == "other":
+                raise subprocess.CalledProcessError(1, args)
+        with patch.object(self.m, "commit_and_push") as push, patch.object(self.m, "run", fake), patch("time.sleep"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.m.process("refresh-results", None, self.tick, self.now)
+            self.assertFalse(self.m.state_path.exists())
+            push.assert_not_called()
+            self.assertEqual(calls, ["contests", "abc488", "other", "other", "other"])
+
+    def test_empty_refresh_cannot_erase_existing_results(self):
+        from ac_predictor_crawler.commands import results
+        from ac_predictor_crawler.domain.result import Result
+        contest = SimpleNamespace(contest="abc487")
+        previous = [Result(True, 1, 100, 150, 500, "user", None)]
+        self.m.repository.store_results(contest.contest, previous)
+        with patch.object(results, "get_repository", return_value=self.m.repository), \
+                patch.object(results, "get_results", return_value=[]):
+            with self.assertRaises(ValueError):
+                results._handler(contest)
+            self.assertEqual(self.m.repository.get_results(contest.contest), previous)
+            empty = SimpleNamespace(contest="wtf22-day1")
+            self.m.repository.store_results(empty.contest, [])
+            results._handler(empty)
+            self.assertEqual(self.m.repository.get_results(empty.contest), [])
 
     def test_readiness_requires_matching_nonempty_numeric_map(self):
         valid = b'{"u": 1.2}'
