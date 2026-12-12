@@ -18,6 +18,7 @@ LEVEL = ["--quiet", "--normal", "--verbose"]
 
 repository_path = os.environ["REPOSITORY_PATH"]
 repository = FileRepository(repository_path)
+fresh_ci_checkout = os.environ.get("AC_PREDICTOR_FRESH_CHECKOUT") == "1"
 
 def get_dirty_files():
   print('[+] acquiring dirty files...')
@@ -32,16 +33,18 @@ def reset_and_clean():
 
 def pull():
   print("[+] syncing...")
-  run(["git", "-C", repository_path, "pull"], check=True)
+  run(["git", "-C", repository_path, "pull", "--ff-only"], check=True)
 
-def commit_and_push(with_rebase=True, overwrite=False):
+def commit_and_push(overwrite=False):
   if len(get_dirty_files()):
     print("[+] commiting changes and syncing...")
     run(["git", "-C", repository_path, "add", "."], check=True)
     run(["git", "-C", repository_path, "commit", "-m", f"[auto] refresh caches"], check=True)
-    if with_rebase:
-      run(["git", "-C", repository_path, "pull", "--rebase"] + (["--strategy", "ours"] if overwrite else []), check=True)
-    run(["git", "-C", repository_path, "push"] + (["-f"] if with_rebase else []), check=True)
+    if not fresh_ci_checkout:
+      run(["git", "-C", repository_path, "pull", "--rebase"] + (["-X", "theirs"] if overwrite else []), check=True)
+    # Checkout is serialized in Actions. If a writer outside Actions advances
+    # the remote, reject the push and rerun from a fresh snapshot.
+    run(["git", "-C", repository_path, "push"], check=True)
   else:
     print("[+] no file changed")
 
@@ -93,6 +96,7 @@ def update_ratings():
 
 def update_aperfs(contests: Iterable[ContestInfo]):
   print("[+] calculating aperfs...")
+  failures = []
   for contest in tqdm(contests):
     if not contest.is_rated(): continue
     for retry in range(RETRY_COUNT):
@@ -105,7 +109,8 @@ def update_aperfs(contests: Iterable[ContestInfo]):
         continue
       break
     else:
-      raise Exception("request failed")
+      failures.append(contest.contest_screen_name)
+  return failures
 
 def init_repository():
   dirty_files = get_dirty_files()
@@ -122,7 +127,8 @@ def init_repository():
     print("[+] assuming that previous job is not over")
     exit(0)
 
-  pull()
+  if not fresh_ci_checkout:
+    pull()
 
 def do_crawl_results(refresh=False):
   init_repository()
@@ -141,14 +147,24 @@ def do_crawl_results(refresh=False):
 def do_refresh_results():
   do_crawl_results(refresh=True)
 
-def do_update_aperfs():
+def do_update_aperfs(contest_screen_name=None):
   init_repository()
 
   try:
     update_contests()
-    update_required = filter(lambda c: (c.has_start_within(timedelta(hours=5)) or c.is_running()) and c.is_rated(), repository.get_contests())
-    update_aperfs(list(update_required))
+    contests = repository.get_contests()
+    if contest_screen_name:
+      update_required = [c for c in contests if c.contest_screen_name == contest_screen_name]
+      if not update_required:
+        raise ValueError(f"unknown contest: {contest_screen_name}")
+      if not update_required[0].is_rated():
+        raise ValueError(f"contest is not rated: {contest_screen_name}")
+    else:
+      update_required = filter(lambda c: (c.has_start_within(timedelta(hours=5)) or c.is_running()) and c.is_rated(), contests)
+    failures = update_aperfs(list(update_required))
     commit_and_push()
+    if failures:
+      raise Exception(f"aperf update failed after retries: {', '.join(failures)}")
   finally:
     reset_and_clean()
 
@@ -158,11 +174,16 @@ def main():
 
   subparsers.add_parser("crawl-results", help="Crawl and update results").set_defaults(handler=do_crawl_results)
   subparsers.add_parser("refresh-results", help="Refresh results").set_defaults(handler=do_refresh_results)
-  subparsers.add_parser("update-aperfs", help="Update aperfs").set_defaults(handler=do_update_aperfs)
+  aperfs_parser = subparsers.add_parser("update-aperfs", help="Update aperfs")
+  aperfs_parser.add_argument("--contest", help="Update only this contest")
+  aperfs_parser.set_defaults(handler=do_update_aperfs)
 
   args = parser.parse_args()
 
   if hasattr(args, "handler"):
-    args.handler()
+    if args.subcommand == "update-aperfs":
+      args.handler(args.contest)
+    else:
+      args.handler()
   else:
     parser.print_help()

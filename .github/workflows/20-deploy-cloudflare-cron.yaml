@@ -1,0 +1,73 @@
+name: Deploy AC Predictor Cron
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'ops/cloudflare-cron/index.mjs'
+      - 'ops/cloudflare-cron/wrangler.toml'
+      - '.github/workflows/20-deploy-cloudflare-cron.yaml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Use probe to test dispatch without writing data
+        type: choice
+        options: [probe, live]
+        default: probe
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ac-predictor-cloudflare-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'key-moon/ac-predictor' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ops/cloudflare-cron
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test index.test.mjs
+      - name: Deploy Worker and encrypted dispatch secret
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_ACTIONS_TOKEN: ${{ secrets.AC_PREDICTOR_DISPATCH_TOKEN }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+          CRON_ACTIVE: ${{ vars.CLOUDFLARE_CRON_ACTIVE }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing repository variable CLOUDFLARE_ACCOUNT_ID}"
+          : "${CLOUDFLARE_API_TOKEN:?Missing repository secret CLOUDFLARE_API_TOKEN}"
+          : "${GITHUB_ACTIONS_TOKEN:?Missing repository secret AC_PREDICTOR_DISPATCH_TOKEN}"
+          if [[ ! "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-fA-F]{32}$ ]]; then
+            echo "::error::The Cloudflare account ID must contain 32 hexadecimal characters"
+            exit 1
+          fi
+
+          mode=${REQUESTED_MODE:-probe}
+          if [[ "$CRON_ACTIVE" == true && -z "$REQUESTED_MODE" ]]; then
+            mode=live
+          fi
+          if [[ "$CRON_ACTIVE" == true && "$mode" == probe ]]; then
+            echo "::error::Restore GitHub cron before switching the Worker back to probe"
+            exit 1
+          fi
+          case "$mode" in probe|live) ;; *) exit 1 ;; esac
+
+          umask 077
+          secrets_file=$(mktemp --suffix=.json)
+          trap 'rm -f "$secrets_file"' EXIT
+          node -e 'process.stdout.write(JSON.stringify({GITHUB_ACTIONS_TOKEN:process.env.GITHUB_ACTIONS_TOKEN}))' > "$secrets_file"
+          unset GITHUB_ACTIONS_TOKEN
+          npx --yes wrangler@4.171.0 deploy --var "DISPATCH_MODE:$mode" --secrets-file "$secrets_file"
