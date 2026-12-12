@@ -1,44 +1,95 @@
-// Preserve the existing UTC schedule; this Worker never reads contest data.
-const workflows = new Map([
-  ["27,57 * * * *", "10-update-aperfs.yaml"],
-  ["0 0 * * *", "11-update-caches.yaml"],
-  ["5 0 * * SAT", "12-refresh-caches.yaml"],
-]);
+const WORKFLOW_URL = "https://api.github.com/repos/key-moon/ac-predictor/actions/workflows/crawler.yaml/dispatches";
+const CONTESTS_URL = "https://data.ac-predictor.com/contest-details.json";
+const PREPARE_CRON = "5,35 * * * *";
+const DAILY_CRON = "0 0 * * *";
+const WEEKLY_CRON = "10 0 * * SAT";
+const FIVE_HOURS = 5 * 60 * 60;
+const FUTURE_COVERAGE = 7 * 24 * 60 * 60;
+
+function isRated(contest) {
+  return Array.isArray(contest.ratedrange)
+    && contest.ratedrange.length === 2
+    && contest.ratedrange.every(Number.isFinite)
+    && contest.ratedrange[0] <= contest.ratedrange[1];
+}
+
+export function selectContests(contests, scheduledTime) {
+  if (!Array.isArray(contests)) throw new Error("Contest metadata is not an array");
+  const now = scheduledTime / 1000;
+  if (!contests.some((contest) => Number.isFinite(contest.startTime)
+      && contest.startTime >= now + FUTURE_COVERAGE)) {
+    throw new Error("Contest metadata does not have enough future coverage");
+  }
+  return contests.filter((contest) => isRated(contest)
+    && typeof contest.contestScreenName === "string"
+    && Number.isFinite(contest.startTime)
+    && Number.isFinite(contest.duration)
+    && contest.startTime - FIVE_HOURS <= now
+    && now <= contest.startTime + contest.duration)
+    .map((contest) => contest.contestScreenName);
+}
+
+async function planFor(event, mode, fetchImpl) {
+  const cron = event.cron.toUpperCase();
+  if (cron === DAILY_CRON) {
+    if (new Date(event.scheduledTime).getUTCDay() === 6) return null;
+    return { plan: "sync-results", full_refresh: false };
+  }
+  if (cron === WEEKLY_CRON) return { plan: "sync-results", full_refresh: true };
+  if (cron !== PREPARE_CRON) throw new Error("Unexpected Cloudflare Cron expression");
+  if (mode === "probe") return { plan: "prepare-contests", full_refresh: false };
+
+  const response = await fetchImpl(CONTESTS_URL, {
+    headers: { Accept: "application/json", "User-Agent": "ac-predictor-cloudflare-cron" },
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`Contest metadata fetch failed: ${response.status}`);
+  let contests;
+  try {
+    contests = await response.json();
+  } catch {
+    throw new Error("Contest metadata is invalid JSON");
+  }
+  const selected = selectContests(contests, event.scheduledTime);
+  if (selected.length === 0) return null;
+  return { plan: "prepare-contests", full_refresh: false, selected };
+}
 
 export async function dispatch(event, env, fetchImpl = fetch) {
-  const workflow = workflows.get(event.cron.toUpperCase());
-  if (!workflow) throw new Error("Unexpected Cloudflare Cron expression");
   const mode = env.DISPATCH_MODE;
   if (!["probe", "live"].includes(mode)) throw new Error("Invalid dispatch mode");
   if (!env.GITHUB_ACTIONS_TOKEN) throw new Error("Missing GitHub Actions token binding");
 
+  const plan = await planFor(event, mode, fetchImpl);
   const scheduledAt = new Date(event.scheduledTime).toISOString();
-  const response = await fetchImpl(
-    `https://api.github.com/repos/key-moon/ac-predictor/actions/workflows/${workflow}/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${env.GITHUB_ACTIONS_TOKEN}`,
-        "Content-Type": "application/json",
-        "User-Agent": "ac-predictor-cloudflare-cron",
-        "X-GitHub-Api-Version": "2026-03-10",
-      },
-      body: JSON.stringify({
-        ref: "master",
-        inputs: { probe: mode === "probe", scheduled_at: scheduledAt },
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
+  if (plan === null) return { scheduledAt, mode, status: "skipped" };
+  const response = await fetchImpl(WORKFLOW_URL, {
+    method: "POST",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${env.GITHUB_ACTIONS_TOKEN}`,
+      "Content-Type": "application/json",
+      "User-Agent": "ac-predictor-cloudflare-cron",
+      "X-GitHub-Api-Version": "2026-03-10",
     },
-  );
-  // A request can be accepted even if the response is lost. Don't blindly
-  // resend a POST; use the observable scheduled_at run title to investigate.
+    body: JSON.stringify({
+      ref: "master",
+      inputs: {
+        plan: plan.plan,
+        full_refresh: plan.full_refresh,
+        probe: mode === "probe",
+        scheduled_at: scheduledAt,
+      },
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
   if (!response.ok) {
     const requestId = response.headers.get("x-github-request-id") ?? "unavailable";
     throw new Error(`GitHub dispatch failed: ${response.status} (${requestId})`);
   }
-  return { workflow, scheduledAt, mode, status: response.status };
+  return { ...plan, scheduledAt, mode, status: response.status };
 }
 
 export default {

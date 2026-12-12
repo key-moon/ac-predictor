@@ -3,8 +3,11 @@ name: run crawler
 on:
   workflow_call:
     inputs:
-      command:
+      operation:
         required: true
+        type: string
+      contest:
+        required: false
         type: string
       data-repository:
         required: true
@@ -67,9 +70,28 @@ jobs:
       - name: Run crawler
         env:
           HEALTHCHECK_UUID: ${{ secrets.HEALTHCHECK_UUID }}
+          OPERATION: ${{ inputs.operation }}
+          CONTEST: ${{ inputs.contest }}
         run: |
           status=0
-          ${{ inputs.command }} || status=$?
+          case "$OPERATION" in
+            update-aperfs)
+              args=(update-aperfs)
+              if [[ -n "$CONTEST" ]]; then args+=(--contest "$CONTEST"); fi
+              ;;
+            crawl-results|refresh-results)
+              if [[ -n "$CONTEST" ]]; then
+                echo "::error::contest is only valid with update-aperfs"
+                exit 2
+              fi
+              args=("$OPERATION")
+              ;;
+            *)
+              echo "::error::unsupported crawler operation"
+              exit 2
+              ;;
+          esac
+          ac-predictor-crawler-runner "${args[@]}" || status=$?
           if ! curl -fsS -m 10 --retry 5 "https://hc-ping.com/$HEALTHCHECK_UUID/$status" >/dev/null; then
             echo "::warning::Could not notify Healthchecks"
           fi

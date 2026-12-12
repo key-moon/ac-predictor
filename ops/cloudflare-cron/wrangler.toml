@@ -8,7 +8,7 @@ preview_urls = false
 DISPATCH_MODE = "probe"
 
 [triggers]
-crons = ["27,57 * * * *", "0 0 * * *", "5 0 * * SAT"]
+crons = ["5,35 * * * *", "0 0 * * *", "10 0 * * SAT"]
 
 [observability]
 enabled = true

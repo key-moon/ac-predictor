@@ -1,0 +1,82 @@
+name: crawler
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: Processing plan
+        type: choice
+        options: [prepare-contests, sync-results]
+        required: true
+      full_refresh:
+        description: Re-fetch all results (sync-results only)
+        type: boolean
+        default: false
+      contest:
+        description: Optional single contest for prepare-contests recovery
+        type: string
+        required: false
+      probe:
+        description: Verify dispatch without reading or writing contest data
+        type: boolean
+        default: false
+      scheduled_at:
+        description: UTC timestamp of the external cron event
+        type: string
+        required: false
+
+run-name: crawler ${{ inputs.plan }} ${{ inputs.contest || inputs.scheduled_at || github.run_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      operation: ${{ steps.plan.outputs.operation }}
+      healthcheck: ${{ steps.plan.outputs.healthcheck }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+          FULL_REFRESH: ${{ inputs.full_refresh }}
+          CONTEST: ${{ inputs.contest }}
+        run: |
+          case "$PLAN:$FULL_REFRESH" in
+            prepare-contests:false)
+              echo 'operation=update-aperfs' >> "$GITHUB_OUTPUT"
+              echo 'healthcheck=aperfs' >> "$GITHUB_OUTPUT"
+              ;;
+            sync-results:false)
+              [[ -z "$CONTEST" ]] || { echo '::error::contest is only valid for prepare-contests'; exit 2; }
+              echo 'operation=crawl-results' >> "$GITHUB_OUTPUT"
+              echo 'healthcheck=results' >> "$GITHUB_OUTPUT"
+              ;;
+            sync-results:true)
+              [[ -z "$CONTEST" ]] || { echo '::error::contest is only valid for prepare-contests'; exit 2; }
+              echo 'operation=refresh-results' >> "$GITHUB_OUTPUT"
+              echo 'healthcheck=refresh' >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo '::error::invalid plan options'; exit 2 ;;
+          esac
+
+  probe:
+    needs: validate
+    if: inputs.probe
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Dispatch reached the unified Actions entry; crawler not run.'
+
+  run:
+    needs: validate
+    if: ${{ !inputs.probe }}
+    uses: ./.github/workflows/run-crawler.yaml
+    with:
+      data-repository: key-moon/ac-predictor-data
+      operation: ${{ needs.validate.outputs.operation }}
+      contest: ${{ inputs.contest }}
+    secrets:
+      ATCODER_SESSION: ${{ secrets.ATCODER_SESSION }}
+      HEALTHCHECK_UUID: ${{ needs.validate.outputs.healthcheck == 'aperfs' && secrets.UPDATE_APERFS_UUID || (needs.validate.outputs.healthcheck == 'refresh' && secrets.REFRESH_RESULTS_UUID || secrets.CRAWL_RESULTS_UUID) }}
+      DATA_DEPLOY_KEY: ${{ secrets.DATA_DEPLOY_KEY }}
