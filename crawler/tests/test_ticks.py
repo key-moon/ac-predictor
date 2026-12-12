@@ -44,7 +44,8 @@ class TickTest(TestCase):
             self.assertTrue(run(self.tick))
             self.assertFalse(run(self.tick - 1800))
             self.assertFalse(run(self.tick))
-            self.assertFalse(run(self.tick + 300))
+            for offset in [1, 300, 345, 600, 1500, 1799]:
+                self.assertFalse(run(self.tick + offset))
             self.assertEqual(names, ["abc488"] + ["other"] * 4)
             self.assertEqual(push.call_count, 2)
             self.assertTrue(run(self.tick + 1800))

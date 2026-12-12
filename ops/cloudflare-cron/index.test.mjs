@@ -104,8 +104,8 @@ test("links dispatch response to the scheduled event without logging other field
 });
 
 test("pre-start catch-up dispatches only for a missing publication", async () => {
-  const time = scheduledTime - 55 * 60000;
-  for (const status of [200, 404]) {
+  for (const offset of [55, 50, 45, 40, 35]) for (const status of [200, 404]) {
+    const time = scheduledTime - offset * 60000;
     let posts = 0;
     const result = await dispatch({ cron: "*/5 * * * *", scheduledTime: time }, env, async (url, options) => {
       if (options.method === "HEAD") {

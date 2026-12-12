@@ -25,7 +25,7 @@ export function selectContests(contests, scheduledTime) {
     && Number.isFinite(contest.startTime)
     && Number.isFinite(contest.duration)
     && contest.startTime - FIVE_HOURS <= now
-    && now <= contest.startTime + contest.duration)
+    && now < contest.startTime + contest.duration)
     .map((contest) => contest.contestScreenName);
 }
 
@@ -39,7 +39,6 @@ async function planFor(event, mode, fetchImpl) {
   if (mode === "probe") return { plan: "prepare-contests", ratings_only: false };
 
   const minute = new Date(event.scheduledTime).getUTCMinutes() % 30;
-  if (minute !== 5 && minute !== 10) return null;
   const response = await fetchImpl(CONTESTS_URL, {
     headers: { Accept: "application/json", "User-Agent": "ac-predictor-cloudflare-cron" },
     redirect: "error",
@@ -54,9 +53,9 @@ async function planFor(event, mode, fetchImpl) {
   }
   const selected = selectContests(contests, event.scheduledTime);
   if (selected.length === 0) return null;
-  // Five minutes after a normal slot, recover missing initial publication.
+  // Between normal slots, only recover a missing initial publication.
   // Reuse the slot in the writer to avoid duplicate work during Pages lag.
-  if (minute === 10) {
+  if (minute !== 5) {
     let missing = false;
     for (const name of selected) {
       if (!/^[a-z0-9_-]+$/i.test(name)) throw new Error("Invalid contest identifier");

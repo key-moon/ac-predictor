@@ -67,9 +67,9 @@ def scheduled_time(value, now):
 
 
 def process(operation, contest, tick, now):
-    # A missing-publication check at :10/:40 retries the :05/:35 slot.
-    if operation == "update-aperfs" and tick is not None and (tick // 60) % 30 == 10:
-        tick -= 300
+    # Collapse missing-publication checks and Cron jitter into the :05/:35 slot.
+    if operation == "update-aperfs" and tick is not None:
+        tick -= (tick - 300) % 1800
     # The writer lock covers checkout through push. Persist success per phase
     # and contest in the same commit, so retries can finish partial batches.
     done = json.loads(state_path.read_text()) if state_path.exists() else {}
