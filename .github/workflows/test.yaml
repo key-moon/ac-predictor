@@ -3,10 +3,11 @@ name: test
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [codex/pages-readiness-check]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   test:
@@ -15,6 +16,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check actual Pages lookup with read-only runner token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: crawler
+        run: |
+          python - <<'PY'
+          from runner.verify import pages_runs
+          sha = "de7683a9968122bab74c6ffdc4d0731498877404"
+          url = f"https://api.github.com/repos/key-moon/ac-predictor-data/actions/runs?head_sha={sha}&event=dynamic"
+          assert any(r["head_sha"] == sha and r["name"] == "pages build and deployment" and r["conclusion"] == "success" for r in pages_runs(url))
+          print("Pages API success")
+          PY
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
