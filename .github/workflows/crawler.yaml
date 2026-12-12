@@ -71,6 +71,9 @@ jobs:
       - run: echo 'Dispatch reached the unified Actions entry; crawler not run.'
 
   run:
+    permissions:
+      actions: read
+      contents: read
     needs: validate
     if: ${{ !inputs.probe }}
     uses: ./.github/workflows/run-crawler.yaml

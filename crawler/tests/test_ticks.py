@@ -65,3 +65,26 @@ class TickTest(TestCase):
         for bad in (b'{}', b'[]', b'{"u": true}', b'{"u": NaN}', b'{"u": 7}', b'<html>'):
             with self.assertRaises(ValueError):
                 ready(bad, valid)
+
+    def test_pages_denial_does_not_suppress_public_check(self):
+        import io
+        from urllib.error import HTTPError
+        from runner.verify import check
+        events = []
+        def fetch(req, timeout):
+            if isinstance(req, str):
+                self.assertTrue(req.startswith("https://data.ac-predictor.com/"))
+                events.append("public")
+                result = io.BytesIO(b'{"u": 1}')
+                result.status = 200
+                return result
+            self.assertEqual(req.host, "api.github.com")
+            events.append(req.get_header("Authorization"))
+            if len(events) <= 2:
+                raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
+            return io.BytesIO(b'{"workflow_runs":[{"head_sha":"abc","name":"pages build and deployment",'
+                              b'"id":1,"status":"completed","conclusion":"success"}]}')
+        with patch.dict(os.environ, GH_TOKEN="test"), patch("runner.verify.urlopen", fetch), \
+                patch("subprocess.check_output", side_effect=[b"abc", b'{"u": 1}']), patch("time.sleep"):
+            check(".", ["aperfs/abc488"])
+        self.assertEqual(events, ["Bearer test", None, "public", "Bearer test"])

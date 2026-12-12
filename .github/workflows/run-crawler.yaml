@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 45
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
     concurrency:
       group: ac-predictor-data-writer
@@ -108,6 +109,7 @@ jobs:
       - name: Verify Pages and public APerf
         if: always() && steps.crawl.outputs.targets != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           TARGETS: ${{ steps.crawl.outputs.targets }}
         run: |
           read -ra targets <<< "$TARGETS"
