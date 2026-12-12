@@ -41,7 +41,7 @@ async function planFor(event, mode, fetchImpl) {
   const minute = new Date(event.scheduledTime).getUTCMinutes() % 30;
   const response = await fetchImpl(CONTESTS_URL, {
     headers: { Accept: "application/json", "User-Agent": "ac-predictor-cloudflare-cron" },
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`Contest metadata fetch failed: ${response.status}`);
@@ -96,7 +96,7 @@ export async function dispatch(event, env, fetchImpl = fetch) {
         scheduled_at: scheduledAt,
       },
     }),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
